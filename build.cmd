@@ -14,7 +14,7 @@ if not defined VS (
 )
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d "%~dp0"
-cl /nologo /O1 /Oi /GS- /W3 touchblock.c /Fe:TouchBlock.exe /link /SUBSYSTEM:WINDOWS /ENTRY:start /NODEFAULTLIB /OPT:REF /OPT:ICF kernel32.lib user32.lib gdi32.lib shell32.lib advapi32.lib
+cl /nologo /O1 /Oi /GS- /W3 touchblock.c /Fe:TouchBlock.exe /link /SUBSYSTEM:WINDOWS /ENTRY:start /NODEFAULTLIB /OPT:REF /OPT:ICF kernel32.lib user32.lib gdi32.lib shell32.lib advapi32.lib cfgmgr32.lib ole32.lib
 if errorlevel 1 exit /b 1
 del /q touchblock.obj 2>nul
 echo.

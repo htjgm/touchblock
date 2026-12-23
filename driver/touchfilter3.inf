@@ -1,0 +1,60 @@
+; Main (function) driver for the Surface Pro 8 touch heat map collection only.
+; Same structure as Microsoft's SurfaceCFUOverHid.inf, which runs a UMDF driver on COL08 of this controller.
+[Version]
+Signature   = "$Windows NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %Provider%
+DriverVer   = 12/23/2026,3.1.0.0
+CatalogFile = touchfilter3.cat
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%DeviceDesc% = Touch, HID\VEN_8086&DEV_A0D0&SUBSYS_00551414&REV_20&Col04
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%
+
+[SourceDisksFiles]
+touchfilter3.dll = 1
+
+[Touch.NT]
+Include   = heat.inf, wudfrd.inf
+Needs     = HeatHid.Inst.NT, WUDFRD.NT
+CopyFiles = Dll
+
+[Dll]
+touchfilter3.dll
+
+[Touch.NT.HW]
+Include = heat.inf, wudfrd.inf
+Needs   = HeatHid.Inst.NT.HW, WUDFRD.NT.HW
+
+[Touch.NT.Services]
+; makes WUDFRd the device's function driver
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.Services
+
+[Touch.NT.Wdf]
+UmdfService                = touchfilter3,TouchUm
+UmdfServiceOrder           = touchfilter3
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfFileObjectPolicy       = AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction    = Copy
+UmdfHostProcessSharing     = ProcessSharingDisabled
+UmdfHostPriority           = PriorityHigh
+
+[TouchUm]
+UmdfLibraryVersion = 2.15.0
+ServiceBinary      = %13%\touchfilter3.dll
+
+[Strings]
+Provider   = "TouchBlock"
+DeviceDesc = "Touch heat map with TouchBlock filter"
+Disk       = "TouchBlock filter files"
