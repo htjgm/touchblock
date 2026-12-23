@@ -7,6 +7,7 @@
 #define H 46
 
 static int fails;
+static LAYOUT lay;
 #define CHECK(c) do { if (!(c)) { if (fails++ < 10) printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
 int main(int argc, char **argv)
@@ -20,8 +21,8 @@ int main(int argc, char **argv)
     while (fread(hdr, 4, 3, in) == 3 && hdr[2] == HEAT_LEN && fread(f, 1, HEAT_LEN, in) == HEAT_LEN) {
         int res;
         frames++;
-        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&off, g, HEAT_LEN) == 0 && !memcmp(f, g, HEAT_LEN));
-        res = BlankZone(&on, g, HEAT_LEN);
+        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&off, g, HEAT_LEN, &lay) == 0 && !memcmp(f, g, HEAT_LEN));
+        res = BlankZone(&on, g, HEAT_LEN, &lay);
         if (f[0] != HEAT_ID) { CHECK(res == 0 && !memcmp(f, g, HEAT_LEN)); continue; }
         CHECK(res >= 1); seen[hdr[0]]++; hits[hdr[0]] += res == 2;
         for (i = 0; i < HEAT_LEN; i++) {
@@ -30,9 +31,9 @@ int main(int argc, char **argv)
         }
         if (hdr[0] == 2) for (i = 0; i < W * H; i++) if (abs((int)g[MAP + i] - 180) > left) left = abs((int)g[MAP + i] - 180);
         /* a quarter of the panel is the most that is ever blanked (34 x 23 cells = 782 of 3128) */
-        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&all, g, HEAT_LEN) == 0 && !memcmp(f, g, HEAT_LEN));
-        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&over, g, HEAT_LEN) == 0 && !memcmp(f, g, HEAT_LEN));
-        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&quarter, g, HEAT_LEN) >= 1);
+        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&all, g, HEAT_LEN, &lay) == 0 && !memcmp(f, g, HEAT_LEN));
+        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&over, g, HEAT_LEN, &lay) == 0 && !memcmp(f, g, HEAT_LEN));
+        memcpy(g, f, HEAT_LEN); CHECK(BlankZone(&quarter, g, HEAT_LEN, &lay) >= 1);
         for (i = 0; i < W * H; i++) CHECK(i % W >= 34 && i / W >= 23 ? g[MAP + i] == g[MAP + W * H - 1] : g[MAP + i] == f[MAP + i]);
         memcpy(keep, f, HEAT_LEN);
     }
@@ -45,7 +46,7 @@ int main(int argc, char **argv)
       for (k = 0; k < 300000; k++) {
         memcpy(b, keep, 64); memcpy(b + 3150, keep + 3150, 200);
         for (i = 0; i < 4; i++) { u32 at; s = s * 1103515245u + 12345u; at = (s >> 16) % 80; if (at >= 40) at += 3150 - 40; s = s * 1103515245u + 12345u; b[at] = (u8)(s >> 16); }
-        b[0] = HEAT_ID; BlankZone(k & 1 ? &quarter : &all, b, HEAT_LEN);
+        b[0] = HEAT_ID; BlankZone(k & 1 ? &quarter : &all, b, HEAT_LEN, &lay);
         for (i = 0; i < 64; i++) if (b[HEAT_LEN + i] != 0x5A) { CHECK(!"overrun"); break; }
       } }
     printf("%s\n", fails ? "FAILED" : "all passed");

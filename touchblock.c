@@ -64,7 +64,8 @@ static BOOL preferDriver;         /* the user's choice; the overlay steps in whi
 static BOOL viaDriver;            /* the driver is doing the blocking right now */
 static enum { DRV_NONE, DRV_WORKING, DRV_STOPPED } drv;
 static ULONG drvProblem;
-static DWORD drvZone[4], drvRemoved;
+static DWORD drvZone[4], drvRemoved, drvHeld;
+static BOOL effOn, effKnown, effFailed;     /* Efficiency mode: on, offered by the installed driver, switched itself off after a crash */
 static BOOL drvSeen;
 static HKEY hWatch;
 static HANDLE hChanged, hSetup;   /* driver settings or counters changed; a running driver install/uninstall */
@@ -385,15 +386,23 @@ static BOOL PushDriver(BOOL on, BOOL withArea)
 /* While the driver does the blocking its settings are the truth, whoever changed them. */
 static void ReadDriver(void)
 {
-    HKEY k, s; DWORD z[4], removed = 0; BOOL on;
+    HKEY k, s; DWORD z[4], removed = 0; BOOL on, failed = FALSE;
     if (RegOpenKeyExW(DRV_ROOT, DRV_PATH, 0, KEY_READ, &k) != ERROR_SUCCESS) return;
-    if (RegOpenKeyExW(k, L"Stats", 0, KEY_QUERY_VALUE, &s) == ERROR_SUCCESS) { removed = RegGetDw(s, L"Removed", 0); RegCloseKey(s); }
+    if (RegOpenKeyExW(k, L"Stats", 0, KEY_QUERY_VALUE, &s) == ERROR_SUCCESS) {
+        removed = RegGetDw(s, L"Removed", 0);
+        drvHeld = RegGetDw(s, L"Held", 0xFFFFFFFF); effKnown = drvHeld != 0xFFFFFFFF;
+        failed = RegGetDw(s, L"EffFailed", 0) != 0;
+        RegCloseKey(s);
+    } else effKnown = FALSE;
+    effOn = effKnown && RegGetDw(k, L"Efficiency", 0) == 1;
     on = RegGetDw(k, L"Enabled", 0) != 0;
     z[0] = RegGetDw(k, L"X0", 0); z[1] = RegGetDw(k, L"Y0", 0); z[2] = RegGetDw(k, L"X1", 0); z[3] = RegGetDw(k, L"Y1", 0);
     RegCloseKey(k);
     if (viaDriver && drvSeen && removed > drvRemoved) Blocked(removed - drvRemoved);
     drvRemoved = removed; drvSeen = TRUE;
     if (!viaDriver || hSetup) return;
+    if (failed && !effFailed) Say(L"The driver had a problem in Efficiency mode and went back to Normal mode by itself.");
+    effFailed = failed;
     if ((z[0] != drvZone[0] || z[1] != drvZone[1] || z[2] != drvZone[2] || z[3] != drvZone[3])
         && z[0] < z[2] && z[1] < z[3] && z[2] <= PANEL_X && z[3] <= PANEL_Y) {
         drvZone[0] = z[0]; drvZone[1] = z[1]; drvZone[2] = z[2]; drvZone[3] = z[3];
@@ -435,6 +444,39 @@ static void SetMode(BOOL driver)
     if (!PushDriver(driver && enabled, driver && haveArea)) { Say(L"The driver's settings could not be changed."); return; }
     preferDriver = viaDriver = driver; drvSeen = FALSE;
     SaveSettings(); ApplyBlock();
+}
+#define TRIAL_TITLE APP_NAME L" - Efficiency mode"
+#ifndef TBTEST
+#define TRIAL_MS 30000
+#else
+#define TRIAL_MS 3000
+#endif
+static BOOL WriteEfficiency(BOOL on)
+{
+    HKEY k, s;
+    if (RegOpenKeyExW(DRV_ROOT, DRV_PATH, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return FALSE;
+    if (on && RegOpenKeyExW(k, L"Stats", 0, KEY_SET_VALUE, &s) == ERROR_SUCCESS) { RegSetDw(s, L"EffFailed", 0); RegCloseKey(s); effFailed = FALSE; }
+    RegSetDw(k, L"Efficiency", on);
+    RegCloseKey(k);
+    effOn = on;
+    return TRUE;
+}
+/* Switching on starts a trial: without a clear yes the driver goes back to normal, also when touch no longer works. */
+static void SetEfficiency(BOOL on)
+{
+    static BOOL trial; int answer;
+    if (trial || !viaDriver || !effKnown || on == effOn) return;
+    if (!WriteEfficiency(on)) { Say(L"The driver's settings could not be changed."); return; }
+    if (!on) return;
+    trial = TRUE;
+    SetTimer(hMain, 5, TRIAL_MS, NULL);
+    answer = MessageBoxW(NULL, L"Efficiency mode is on. It only does something while a ghost touch is being blocked, so try it then.\r\n\r\n"
+        L"Tap, scroll, drag and hold a finger still. Does touch work normally?\r\n\r\n"
+        L"Without an answer it goes back to Normal mode in 30 seconds.",
+        TRIAL_TITLE, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
+    KillTimer(hMain, 5);
+    trial = FALSE;
+    if (answer != IDYES) { WriteEfficiency(FALSE); Say(L"Back to Normal mode."); }
 }
 /* Administrators only can change this folder, so nothing else can slip its own script into the elevation prompt. */
 static BOOL ScriptPath(const wchar_t *name, wchar_t *out)
@@ -652,6 +694,29 @@ static void Toggle(void)
     if (viaDriver && !PushDriver(!enabled, FALSE)) { Say(L"The driver's settings could not be changed."); return; }
     enabled = !enabled; SaveSettings(); ApplyBlock();
 }
+/* Ctrl+Alt+B: with blocking off a ghost touch can make the screen and the trackpad useless, so this works from the
+   keyboard alone. It never turns anything off, and it leaves Efficiency mode in case that is what broke touch. */
+#ifndef TBTEST
+#define RESCUE_MODS (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT)
+#else
+#define RESCUE_MODS (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT)      /* the real one may be running */
+#endif
+static BOOL rescueKey;
+static void BlockOn(void)
+{
+    HWND box = FindWindowW(L"#32770", TRIAL_TITLE);
+    if (box) PostMessageW(box, WM_COMMAND, IDNO, 0);
+    if (hPick) EndPick(FALSE);
+    RefreshDriver();
+    if (!haveArea) { Say(L"No area is set yet, so there is nothing to block."); return; }
+    if (preferDriver && drv != DRV_NONE) {          /* also while it is not running, or it would come back switched off */
+        BOOL ok = PushDriver(TRUE, FALSE);
+        WriteEfficiency(FALSE);
+        if (!ok && viaDriver) { Say(L"The driver's settings could not be changed."); return; }
+    }
+    enabled = TRUE; SaveSettings(); ApplyBlock();
+    Say(viaDriver ? L"Blocking is on, in Normal mode." : L"Blocking is on (software block).");
+}
 static void ShowMenu(void)
 {
     static wchar_t status[128], path[MAX_PATH], ver[40], fw[40];
@@ -660,6 +725,7 @@ static void ShowMenu(void)
     if (hSetup) lstrcpyW(status, setupInstalls ? L"Driver: installing..." : L"Driver: uninstalling...");
     else if (drv == DRV_NONE) lstrcpyW(status, L"Driver: not installed");
     else if (drv == DRV_STOPPED) wsprintfW(status, L"Driver: NOT working (code %u)", drvProblem);
+    else if (effOn && drvHeld) wsprintfW(status, L"Driver: working (%u touch signals blocked, %u held back)", drvRemoved, drvHeld);
     else wsprintfW(status, L"Driver: working (%u touch signals blocked)", drvRemoved);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Designed for Surface touch driver: " DESIGNED_DRIVER L" (firmware " DESIGNED_FIRMWARE L")");
@@ -667,12 +733,18 @@ static void ShowMenu(void)
     wsprintfW(status, L"Currently installed: %s (firmware %s)%s", ver, fw,
               lstrcmpW(ver, DESIGNED_DRIVER) || lstrcmpW(fw, DESIGNED_FIRMWARE) ? L" - DIFFERENT" : L" - same");
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status);
-    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);    AppendMenuW(menu, MF_STRING | (enabled && haveArea ? MF_CHECKED : 0), 1, L"Block touch in area");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING | (enabled && haveArea ? MF_CHECKED : 0), 1, rescueKey ? L"Block touch in area\tTurn on: Ctrl+Alt+B" : L"Block touch in area");
     AppendMenuW(menu, MF_STRING, 2, L"Set area...");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (drv == DRV_WORKING ? 0 : MF_GRAYED), 5, L"Use driver block");
     AppendMenuW(menu, MF_STRING, 6, L"Use software block");
     CheckMenuRadioItem(menu, 5, 6, viaDriver ? 5 : 6, MF_BYCOMMAND);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING | (viaDriver && effKnown ? 0 : MF_GRAYED), 9, L"Normal mode");
+    AppendMenuW(menu, MF_STRING | (viaDriver && effKnown ? 0 : MF_GRAYED), 10,
+                effFailed ? L"Efficiency mode (Experimental) - switched itself off after a problem" : L"Efficiency mode (Experimental)");
+    CheckMenuRadioItem(menu, 9, 10, effOn ? 10 : 9, MF_BYCOMMAND);
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (!hSetup && ScriptPath(L"install.ps1", path) ? 0 : MF_GRAYED), 7, drv == DRV_NONE ? L"Install driver..." : L"Reinstall driver...");
     AppendMenuW(menu, MF_STRING | (!hSetup && drv != DRV_NONE && ScriptPath(L"uninstall.ps1", path) ? 0 : MF_GRAYED), 8, L"Uninstall driver...");
@@ -703,14 +775,18 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l)
         case 6: SetMode(FALSE); break;
         case 7: RunSetup(TRUE); break;
         case 8: RunSetup(FALSE); break;
+        case 9: SetEfficiency(FALSE); break;
+        case 10: SetEfficiency(TRUE); break;
         case 4: if (hBlock) DestroyWindow(hBlock); PostQuitMessage(0); break;
         }
         return 0;
+    case WM_HOTKEY: BlockOn(); return 0;
     case WM_DEVICECHANGE: SetTimer(h, 4, 1500, NULL); return TRUE;   /* the driver may have come or gone; wait for the dust to settle */
     case WM_TIMER:
         KillTimer(h, w);
         if (w == 3) { warning = FALSE; Tray(NIM_MODIFY); }
         else if (w == 4) RefreshDriver();
+        else if (w == 5) { HWND box = FindWindowW(L"#32770", TRIAL_TITLE); if (box) PostMessageW(box, WM_COMMAND, IDNO, 0); }
         return 0;
     case WM_DISPLAYCHANGE:   /* rotation, resolution, monitor plugged/unplugged */
         Recompute();
@@ -746,6 +822,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     hMain = CreateWindowExW(WS_EX_TOOLWINDOW, L"TBMain", L"TouchBlock", WS_POPUP, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
     LoadSettings();
     Tray(NIM_ADD);
+    rescueKey = RegisterHotKey(hMain, 1, RESCUE_MODS, 'B');      /* removed by Windows when the program ends */
+    if (!rescueKey) Say(L"Ctrl+Alt+B is used by another program, so it cannot turn blocking on.");
     RefreshDriver();
     if (!haveArea) BeginPick(); else ApplyBlock();
     Trim();
@@ -760,7 +838,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
     }
-done:    Tray(NIM_DELETE);
+done:
+    Tray(NIM_DELETE);
     CloseHandle(mtx);
     return 0;
 }
